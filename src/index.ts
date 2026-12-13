@@ -1,8 +1,8 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { assertUsableApiKey, errorChain, LlmError, resolveRetryPolicy, RetryPolicySchema } from '@deepseek-ai/dsh-llm'
+import { errorChain, LlmError, resolveRetryPolicy, RetryPolicySchema } from '@deepseek-ai/dsh-llm'
 import type { RetryPolicyConfig } from '@deepseek-ai/dsh-llm'
 import { PiAiAdapter, type ResolvedPiAiProviderProfile } from '@deepseek-ai/dsh-llm-pi-ai'
-import { credentialRef } from '@deepseek-ai/dsh-credentials'
+import { credentialRef, normalizeApiKey } from '@deepseek-ai/dsh-credentials'
 import { launchEnvironmentOf } from '@deepseek-ai/dsh-launch-environment'
 import { deepEqualJson } from '@deepseek-ai/dsh-util-values'
 // Augments Context with `fiber.entry` and the `loader/volatile-update` event.
@@ -13,6 +13,15 @@ import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completio
 
 export const name = 'cline-free-provider'
 export const inject = ['llm']
+
+function usableApiKey(raw: string, ref: string): string {
+  const check = normalizeApiKey(raw)
+  if (check.ok) return check.value
+  throw new LlmError(
+    `cline-free-provider: ${check.reason === 'empty' ? 'empty' : 'illegal characters in'} API key for credential "${ref}"; store a valid key through the credentials`,
+    'INVALID_CREDENTIAL',
+  )
+}
 
 const PROVIDER = 'cline'
 const DISPLAY_NAME = 'Cline'
@@ -63,6 +72,9 @@ interface ClineModel {
  */
 const DEFAULT_MAX_REQUEST_IMAGE_BYTES = 2_097_152
 const DEFAULT_REQUEST_IMAGE_MAX_BYTES = 1_048_576
+const DEFAULT_MAX_REQUEST_IMAGES = 50
+const DEFAULT_IMAGE_OFFLOAD_COUNT_QUANTUM = 10
+const DEFAULT_REQUEST_IMAGE_BUDGET_COUNT = 20
 
 export interface Config {
   apiKeyEnv?: string
@@ -466,8 +478,11 @@ export async function apply(ctx: Context, config: LiveConfig): Promise<void> {
           apiKeyEnv: credentialRef(opts.apiKeyEnv ?? 'CLINE_API_KEY'),
           streamIdleTimeoutMs: 300_000,
           maxRequestImageBytes: opts.maxRequestImageBytes ?? DEFAULT_MAX_REQUEST_IMAGE_BYTES,
+          maxImageBytes: opts.requestImageMaxBytes ?? DEFAULT_REQUEST_IMAGE_MAX_BYTES,
+          maxRequestImages: DEFAULT_MAX_REQUEST_IMAGES,
+          imageOffloadCountQuantum: DEFAULT_IMAGE_OFFLOAD_COUNT_QUANTUM,
+          requestImageBudgetCount: DEFAULT_REQUEST_IMAGE_BUDGET_COUNT,
           requestImagePixelBudget: 4_194_304,
-          requestImageMaxBytes: opts.requestImageMaxBytes ?? DEFAULT_REQUEST_IMAGE_MAX_BYTES,
           retryPolicy: resolveRetryPolicy(opts.retryPolicy, 'cline-free-provider: retryPolicy'),
           piProvider,
           modelErrors: new Map(),
@@ -492,11 +507,11 @@ export async function apply(ctx: Context, config: LiveConfig): Promise<void> {
       const credentials = ctx.get('credentials')
       if (credentials !== undefined) {
         const hit = await credentials.resolve(ref)
-        if (hit !== undefined) return assertUsableApiKey(hit.value, 'cline-free-provider', String(ref))
+        if (hit !== undefined) return usableApiKey(hit.value, String(ref))
       } else {
         const ambient = launchEnvironmentOf(ctx).get(String(ref))
         if (ambient !== undefined && ambient.value.length > 0) {
-          return assertUsableApiKey(ambient.value, 'cline-free-provider', String(ref))
+          return usableApiKey(ambient.value, String(ref))
         }
       }
       throw new LlmError(
